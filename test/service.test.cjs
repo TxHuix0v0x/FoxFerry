@@ -92,6 +92,30 @@ test('committed transaction with delayed journal cleanup is retained on restart'
   } finally { await service?.close(); await fs.rm(dir, { recursive: true, force: true }); }
 });
 
+test('a re-added Verge subscription with a new uid keeps scenes and nodes bound', () => {
+  const { state } = createDemo();
+  const service = new Service({ state, dir: path.join(os.tmpdir(), 'foxferry-verge-sync') });
+  const old = state.subscriptions[0]; old.kind = 'verge'; old.uid = 'oldUid'; old.file = 'old.yaml';
+  const scene = state.scenes.find(s => s.subscriptionId === old.id);
+  const selected = old.nodes[2];
+  scene.selected = selected.id; scene.candidates = [old.nodes[0].id, selected.id];
+  const newId = 'verge_0123456789abcdef0123';
+  const fresh = { id: newId, name: old.name, kind: 'verge', uid: 'newUid', file: 'new.yaml', updatedAt: Date.now(), nodes: M.parseNodes(M.stringify({ proxies: old.nodes.map(n => n.config) }), newId) };
+  assert.equal(service.syncVerge(state, [fresh], [{ uid: 'newUid', type: 'remote' }]), true);
+  assert.ok(!state.subscriptions.some(s => s.id === old.id), 'stale subscription is replaced');
+  const moved = state.scenes.find(s => s.id === scene.id);
+  assert.equal(moved.subscriptionId, newId);
+  assert.equal(moved.selected, fresh.nodes.find(n => n.name === selected.name).id);
+  assert.deepEqual(moved.candidates, [fresh.nodes.find(n => n.name === old.nodes[0].name).id, moved.selected], 'candidate filters follow the new node ids');
+  assert.equal(service.syncVerge(state, [], [{ uid: 'newUid' }]), true);
+  assert.match(state.subscriptions.find(s => s.id === newId).error, /保留上次节点/);
+  assert.equal(state.subscriptions.find(s => s.id === newId).nodes.length, fresh.nodes.length, 'a transient read failure keeps the last nodes');
+  assert.equal(service.syncVerge(state, [], [{ uid: 'newUid' }]), false, 'stable state is not committed again');
+  assert.equal(service.syncVerge(state, [], []), true);
+  assert.equal(state.subscriptions.find(s => s.id === newId).nodes.length, 0);
+  assert.match(state.subscriptions.find(s => s.id === newId).error, /已移除/);
+});
+
 test('auto lowest latency clears the country scope and probe results reach the view', async () => {
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'assistant-probe-')); let service;
   try {

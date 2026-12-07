@@ -120,23 +120,62 @@ class Service {
     const d = this.discovery;
     return { dir: d.dir, corePath: d.corePath, running: !!d.processes.length, controller: d.controller?.socketPath ? /verge-mihomo-(production|development)-/.test(d.controller.socketPath) ? 'Windows 服务命名管道（已验证）' : 'Windows 命名管道（已验证）' : d.controller ? '本机 HTTP（已验证）' : d.controllerError || '未发现' };
   }
+  // 在 Verge 里删除后重新添加订阅会生成新的 uid，订阅 id 和节点 id 都会改变。
+  // 按名称认领替代配置，并把线路里旧的订阅/节点引用整体迁过去，否则订阅会突然变成零节点。
+  adoptVerge(next, old, fresh) {
+    const index = next.subscriptions.indexOf(old);
+    if (index < 0) return;
+    const remap = new Map();
+    for (const node of old.nodes || []) {
+      const match = fresh.nodes.find(n => n.name === node.name && JSON.stringify(n.config) === JSON.stringify(node.config));
+      if (!match) continue;
+      if (node.detectedCountry) { match.detectedCountry = node.detectedCountry; match.detectedAt = node.detectedAt; }
+      remap.set(node.id, match.id);
+    }
+    next.subscriptions[index] = fresh;
+    for (const scene of next.scenes) for (const target of [scene, scene.temporary]) if (target && target.subscriptionId === old.id) {
+      target.subscriptionId = fresh.id;
+      target.selected = target.selected ? remap.get(target.selected) || null : null;
+      target.candidates = (target.candidates || []).map(id => remap.get(id)).filter(Boolean);
+    }
+  }
+  syncVerge(next, imported, items, { add = false } = {}) {
+    const present = new Set((items || []).map(item => item.uid).filter(Boolean));
+    const importedIds = new Set(imported.map(sub => sub.id));
+    const claimed = new Set();
+    let changed = false;
+    for (const fresh of imported) {
+      const index = next.subscriptions.findIndex(s => s.id === fresh.id);
+      if (index >= 0) {
+        const old = next.subscriptions[index];
+        for (const node of fresh.nodes) { const prev = old.nodes.find(n => n.id === node.id && JSON.stringify(n.config) === JSON.stringify(node.config)); if (prev) { node.detectedCountry = prev.detectedCountry; node.detectedAt = prev.detectedAt; } }
+        const merged = { ...old, name: fresh.name, file: fresh.file, nodes: fresh.nodes, metadata: fresh.metadata, error: null };
+        if (JSON.stringify(merged) !== JSON.stringify(old)) { next.subscriptions[index] = merged; changed = true; }
+      } else {
+        // 只有旧 uid 真的从 Verge 消失时才认领同名订阅，避免吞掉同时存在的新配置。
+        const replacement = next.subscriptions.find(s => s.kind === 'verge' && !importedIds.has(s.id) && !claimed.has(s.id) && !present.has(s.uid) && s.name === fresh.name);
+        if (replacement) { claimed.add(replacement.id); this.adoptVerge(next, replacement, fresh); changed = true; }
+        else if (add) { next.subscriptions.push(fresh); changed = true; }
+      }
+    }
+    for (const sub of next.subscriptions) {
+      if (sub.kind !== 'verge' || importedIds.has(sub.id) || claimed.has(sub.id)) continue;
+      if (present.has(sub.uid)) {
+        // Verge 还在写这个文件时读取可能短暂失败，保留上次节点，避免把正在使用的线路清空。
+        if (sub.error !== '订阅文件暂时无法读取，已保留上次节点') { sub.error = '订阅文件暂时无法读取，已保留上次节点'; changed = true; }
+      } else if (sub.nodes.length || sub.error !== 'Verge 中已移除，请重新读取订阅') {
+        sub.nodes = []; sub.error = 'Verge 中已移除，请重新读取订阅'; changed = true;
+      }
+    }
+    return changed;
+  }
   async importVerge() {
     if (this.demo) return;
     if (!this.discovery?.dir) await this.scan();
     if (!this.discovery?.dir) throw Error('未发现 Verge 配置目录，请手动选择');
-    const { imported, errors } = await vergeSubscriptions(this.discovery.dir, this.state.owner);
+    const { imported, errors, items } = await vergeSubscriptions(this.discovery.dir, this.state.owner);
     const next = structuredClone(this.state);
-    const found = new Set(imported.map(s => s.id));
-    next.subscriptions = next.subscriptions.map(s => s.kind === 'verge' && !found.has(s.id) ? { ...s, nodes: [], error: 'Verge 中已移除或文件不可读' } : s);
-    for (const sub of imported) {
-      const index = next.subscriptions.findIndex(s => s.id === sub.id);
-      if (index < 0) next.subscriptions.push(sub);
-      else {
-        const old = next.subscriptions[index];
-        for (const node of sub.nodes) { const prev = old.nodes.find(n => n.id === node.id && JSON.stringify(n.config) === JSON.stringify(node.config)); if (prev) { node.detectedCountry = prev.detectedCountry; node.detectedAt = prev.detectedAt; } }
-        next.subscriptions[index] = sub;
-      }
-    }
+    this.syncVerge(next, imported, items, { add: true });
     if (!next.scenes.length && next.subscriptions.length) this.preset(next, next.subscriptions[0].id, next.subscriptions[1]?.id || next.subscriptions[0].id);
     await this.commit(next); return { count: imported.length, errors };
   }
@@ -279,7 +318,7 @@ class Service {
     if (!this.demo && now - this.lastObserve >= 30000) {
       this.lastObserve = now;
       try {
-        await this.scan(); const before = JSON.stringify(this.state.subscriptions); const draft = structuredClone(this.state); const { imported } = await vergeSubscriptions(this.discovery.dir, this.state.owner); for (const sub of draft.subscriptions.filter(s => s.kind === 'verge')) { const fresh = imported.find(s => s.id === sub.id); if (!fresh) sub.nodes = []; else { sub.nodes = fresh.nodes; sub.metadata = fresh.metadata; } } if (JSON.stringify(draft.subscriptions) !== before) await this.commit(draft);
+        await this.scan(); const draft = structuredClone(this.state); const { imported, items } = await vergeSubscriptions(this.discovery.dir, this.state.owner); if (this.syncVerge(draft, imported, items)) await this.commit(draft);
       } catch (error) {
         // A transient process/PowerShell failure in the observation step must not pause routing.
         this.errors = [...this.errors.slice(-9), { at: now, message: `进程与配置发现失败，保持上次结果：${redact(error.message)}` }];
