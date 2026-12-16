@@ -3,13 +3,24 @@ const fs = require('node:fs/promises');
 const path = require('node:path');
 const { randomUUID } = require('node:crypto');
 const { initialState, validateState, upgradeState } = require('./model.cjs');
+// Windows：目标文件被其他进程短暂读取（后台联动助手每 5 秒可能读 state.json）或杀软扫描时，
+// rename 会返回 EPERM/EBUSY；稍等重试即可，不能把这种瞬时锁当成保存失败去暂停整个调度。
+const renameDelays = [25, 50, 100, 200, 400, 800];
+async function replaceFile(tmp, file) {
+  for (let attempt = 0; ; attempt++) {
+    try { await fs.rename(tmp, file); return; } catch (error) {
+      if (attempt >= renameDelays.length || !['EPERM', 'EACCES', 'EBUSY'].includes(error.code)) throw error;
+      await new Promise(resolve => setTimeout(resolve, renameDelays[attempt]));
+    }
+  }
+}
 async function atomicWrite(file, text) {
   await fs.mkdir(path.dirname(file), { recursive: true });
   const tmp = `${file}.${randomUUID()}.tmp`;
   try {
     const handle = await fs.open(tmp, 'wx', 0o600);
     try { await handle.writeFile(text); await handle.sync(); } finally { await handle.close(); }
-    await fs.rename(tmp, file);
+    await replaceFile(tmp, file);
   } finally { await fs.rm(tmp, { force: true }); }
 }
 class Store {

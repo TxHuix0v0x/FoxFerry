@@ -12,6 +12,19 @@ test('atomic persistence serializes writes and refuses corrupt existing data', a
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'assistant-store-'));
   try { const store = new Store(dir); await store.load(); const a = structuredClone(store.state); a.preferences.tolerance = 80; await Promise.all([store.save(a), store.save({ ...a, preferences: { ...a.preferences, follow: true } })]); assert.equal((await new Store(dir).load()).preferences.follow, true); await atomicWrite(store.file, 'broken'); await assert.rejects(() => new Store(dir).load()); assert.equal(await fs.readFile(store.file, 'utf8'), 'broken'); } finally { await fs.rm(dir, { recursive: true, force: true }); }
 });
+test('atomic writes retry transient Windows rename locks', async () => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'assistant-store-retry-'));
+  const file = path.join(dir, 'state.json');
+  try {
+    await atomicWrite(file, 'old');
+    const rename = fs.rename; let calls = 0;
+    fs.rename = async (from, to) => { if (calls++ < 2) throw Object.assign(Error('EPERM: operation not permitted, rename'), { code: 'EPERM' }); return rename(from, to); };
+    try { await atomicWrite(file, 'new'); } finally { fs.rename = rename; }
+    assert.equal(calls, 3, 'rename is retried after transient EPERM');
+    assert.equal(await fs.readFile(file, 'utf8'), 'new');
+    assert.deepEqual((await fs.readdir(dir)).filter(name => name.endsWith('.tmp')), []);
+  } finally { await fs.rm(dir, { recursive: true, force: true }); }
+});
 test('follow gate ignores tray visibility and manual exit, launches only new process session, handles unknown and restart', () => {
   const gate = new HostGate(); const roots = [{ key: 'pid1:start1' }];
   assert.ok(gate.update(roots).launch); assert.ok(!gate.update(roots).launch); assert.ok(!gate.update(roots).exited);
