@@ -62,3 +62,11 @@ test('direct entries compile before line entries without a reject companion', ()
   direct.direct = false;
   assert.ok(M.compile(state).rules.includes('AND,((PROCESS-NAME,qbittorrent.exe),(DOMAIN-SUFFIX,example.org)),AS_daily'));
 });
+test('older v2 state gains default website test settings and validates the URL', () => {
+  const { state } = createDemo(); delete state.preferences.siteTestUrl; delete state.preferences.siteTestMaxDelay;
+  const next = M.upgradeState(state);
+  assert.equal(next.preferences.siteTestUrl, 'https://www.google.com/generate_204');
+  assert.equal(next.preferences.siteTestMaxDelay, 2000);
+  assert.throws(() => M.validateState({ ...next, preferences: { ...next.preferences, siteTestUrl: 'ftp://example.com/' } }), /网站测试地址无效/);
+  assert.throws(() => M.validateState({ ...next, preferences: { ...next.preferences, siteTestUrl: 'https://user:pass@example.com/' } }), /网站测试地址无效/);
+});

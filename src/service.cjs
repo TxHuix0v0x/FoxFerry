@@ -351,12 +351,12 @@ class Service {
   }
   view({ history = true } = {}) {
     const state = { ...this.state };
-    state.subscriptions = state.subscriptions.map(s => ({ id: s.id, name: s.name, kind: s.kind, updatedAt: s.updatedAt, error: s.error, metadata: s.metadata, nodes: s.nodes.map(n => ({ id: n.id, name: n.name, subscriptionId: n.subscriptionId, udp: this.capabilities?.[n.id], country: M.country(n), countrySource: n.detectedCountry ? '出口检测' : n.nameCountry ? '名称标注' : '未知', delay: Number.isFinite(this.scheduler?.delays[n.id]) ? this.scheduler.delays[n.id] : null, delayFailed: this.scheduler?.delays[n.id] === Infinity })) }));
+    state.subscriptions = state.subscriptions.map(s => ({ id: s.id, name: s.name, kind: s.kind, updatedAt: s.updatedAt, error: s.error, metadata: s.metadata, nodes: s.nodes.map(n => ({ id: n.id, name: n.name, subscriptionId: n.subscriptionId, udp: this.capabilities?.[n.id], country: M.country(n), countrySource: n.detectedCountry ? '出口检测' : n.nameCountry ? '名称标注' : '未知', delay: Number.isFinite(this.scheduler?.delays[n.id]) ? this.scheduler.delays[n.id] : null, delayFailed: this.scheduler?.delays[n.id] === Infinity, siteDelay: Number.isFinite(this.scheduler?.siteDelays?.[n.id]) ? this.scheduler.siteDelays[n.id] : null, siteFailed: this.scheduler?.siteDelays?.[n.id] === Infinity })) }));
     return { ...state, appVersion, demo: this.demo, paused: this.paused, status: this.status, errors: this.errors, switches: this.switchLog.slice(-100), autoChecks: this.scheduler?.autoChecks.slice(-60) || [], metrics: this.scheduler?.metrics || {}, subscriptionBytes: this.scheduler?.subscriptionBytes || {}, applicationBytes: this.scheduler?.applicationBytes || {}, ...(history ? { connections: this.connectionHistory.rows } : {}), connectionsUpdatedAt: this.connectionHistory.sampledAt, alerts: this.scheduler?.alerts.filter(a => a.expires > Date.now()) || [], configFile: this.file };
   }
   summary({ revision, overview = true } = {}) {
-    const changed = this.viewState !== this.state || this.viewDelays !== this.scheduler?.delayRevision || this.viewCapabilities !== this.capabilities;
-    if (changed) { this.viewState = this.state; this.viewDelays = this.scheduler?.delayRevision; this.viewCapabilities = this.capabilities; this.viewRevision = (this.viewRevision || 0) + 1; }
+    const changed = this.viewState !== this.state || this.viewDelays !== this.scheduler?.delayRevision || this.viewSites !== this.scheduler?.siteRevision || this.viewCapabilities !== this.capabilities;
+    if (changed) { this.viewState = this.state; this.viewDelays = this.scheduler?.delayRevision; this.viewSites = this.scheduler?.siteRevision; this.viewCapabilities = this.capabilities; this.viewRevision = (this.viewRevision || 0) + 1; }
     const result = { revision: this.viewRevision, paused: this.paused, status: this.status };
     if (revision !== this.viewRevision) result.state = this.view({ history: false });
     if (overview) Object.assign(result, { metrics: this.scheduler?.metrics || {}, subscriptionBytes: this.scheduler?.subscriptionBytes || {}, applicationBytes: this.scheduler?.applicationBytes || {}, errors: this.errors, alerts: this.scheduler?.alerts.filter(a => a.expires > Date.now()) || [], autoChecks: this.scheduler?.autoChecks.slice(-20) || [] });
@@ -376,6 +376,14 @@ class Service {
         return { result: await this.scheduler.probe(value?.ids), state: this.view({ history: false }) };
       } catch (e) { throw Error(redact(e.message)); } finally { this.probing = false; }
     }
+    if (action === 'probeSite') {
+      try {
+        if (this.paused || !this.core || !this.scheduler) throw Error('请先接入调度，再进行网站测试');
+        const node = M.nodes(this.state).find(n => n.id === value?.nodeId);
+        if (!node) throw Error('节点不存在');
+        return { result: { delay: await this.scheduler.testSite(node.id) }, state: this.view({ history: false }) };
+      } catch (e) { throw Error(redact(e.message)); }
+    }
     return this.serial(async () => {
       try {
         let result;
@@ -391,8 +399,8 @@ class Service {
           case 'saveRoutingEntry': await this.commit(R.saveEntry(structuredClone(this.state), value)); break;
           case 'removeRoutingEntry': await this.commit(R.removeEntry(structuredClone(this.state), value.id)); break;
           case 'switchRoutingEntry': result = await this.switchEntry(value); break;
-          case 'preferences': { const next = structuredClone(this.state); for (const key of [...Object.keys(M.defaults), 'follow', 'background']) if (value[key] !== undefined) next.preferences[key] = value[key]; await this.store.save(next); break; }
-          case 'reset-scheduling': { const next = structuredClone(this.state); Object.assign(next.preferences, M.defaults); await this.store.save(next); break; }
+          case 'preferences': { const next = structuredClone(this.state); for (const key of [...Object.keys(M.defaults), 'follow', 'background', 'siteTestUrl']) if (value[key] !== undefined) next.preferences[key] = value[key]; await this.store.save(next); break; }
+          case 'reset-scheduling': { const next = structuredClone(this.state); Object.assign(next.preferences, M.defaults, { siteTestUrl: M.defaultSiteTestUrl }); await this.store.save(next); break; }
           case 'prepare': result = await this.prepare(); break;
           case 'attach': await this.attach(); break;
           case 'pause': clearTimeout(this.retryTimer); this.retryTimer = null; this.recoveryAttempts = 0; this.paused = true; this.status = '用户已暂停调度'; this.scheduler?.invalidate(); break;

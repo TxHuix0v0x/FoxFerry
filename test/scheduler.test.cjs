@@ -121,3 +121,46 @@ test('manual selection preserves same-subscription candidate edits and choosing 
   await f.scheduler.switch(s.id, f.state.subscriptions[2].nodes[0].id, { temporary: true }); assert.ok(s.temporary);
   await f.scheduler.switch(s.id, f.state.subscriptions[1].nodes[0].id); assert.equal(s.temporary, undefined);
 });
+test('website test uses the configured URL, rejects slow responses and records results', async () => {
+  const f = fixture(); const node = f.state.subscriptions[0].nodes[0]; const calls = [];
+  f.state.preferences.siteTestUrl = 'https://example.test/'; f.state.preferences.siteTestMaxDelay = 1000;
+  f.core.delay = async (name, url, timeout) => { calls.push([name, url, timeout]); return { delay: 1500 }; };
+  const revision = f.scheduler.siteRevision;
+  assert.equal(await f.scheduler.testSite(node.id), null);
+  assert.deepEqual(calls[0], [nodeName(node.id), 'https://example.test/', 1000]);
+  assert.equal(f.scheduler.siteDelays[node.id], Infinity);
+  assert.ok(f.scheduler.siteRevision > revision);
+  f.core.delay = async () => ({ delay: 320 });
+  assert.equal(await f.scheduler.testSite(node.id), 320);
+  assert.equal(f.scheduler.siteDelays[node.id], 320);
+});
+test('auto selection skips a faster node that fails its website test and replaces a broken current node', async () => {
+  const f = fixture(); const scene = f.state.scenes[0]; const [fast, backup] = f.state.subscriptions[0].nodes;
+  scene.selected = null;
+  let site = new Map([[nodeName(fast.id), false]]);
+  const install = latencies => {
+    f.core.delay = async (name, url) => {
+      if (url !== undefined) { const value = site.get(name); return value === false ? Promise.reject(Error('site failed')) : { delay: value || 40 }; }
+      return { delay: latencies(name) };
+    };
+  };
+  install(name => name === nodeName(fast.id) ? 5 : 100);
+  await f.scheduler.checkDelays();
+  assert.equal(scene.selected, backup.id, 'fastest failing node is skipped');
+  assert.equal(f.scheduler.siteDelays[fast.id], Infinity);
+  assert.equal(f.scheduler.siteDelays[backup.id], 40);
+  site = new Map([[nodeName(backup.id), false], [nodeName(fast.id), 30]]);
+  install(name => name === nodeName(fast.id) ? 45 : 50);
+  await f.scheduler.checkDelays();
+  assert.equal(scene.selected, fast.id);
+  assert.ok(f.events.some(e => e.sceneId === scene.id && e.reason === '当前节点网站测试未通过'));
+});
+test('auto selection alerts and keeps the route when every candidate fails the website test', async () => {
+  const f = fixture(); const scene = f.state.scenes[0], previous = scene.selected;
+  f.core.delay = async (name, url) => { if (url !== undefined) throw Error('website unreachable'); return { delay: 20 }; };
+  await f.scheduler.checkDelays();
+  assert.equal(scene.selected, previous);
+  assert.equal(f.writes.length, 0);
+  assert.ok(f.scheduler.alerts.some(a => a.kind === 'unavailable' && a.message.includes('网站测试')));
+  assert.ok(f.events.some(e => e.reason === '候选节点网站测试均未通过'));
+});

@@ -4,12 +4,14 @@ const { nodes, candidates, country, group, nodeName } = require('./model.cjs');
 const { ConnectionHistory } = require('./connection-history.cjs');
 // Gap at which a clearly faster node overrides the dwell window.
 const BIG_GAP = 150;
+// 每轮最多依次验证这么多个候选节点，避免所有节点都失效时长时间卡住自动选线。
+const SITE_ATTEMPTS = 8;
 class Scheduler {
   constructor({ state, core, guard, persist, notify = () => {}, clock = Date.now, serialize = work => work(), history = new ConnectionHistory(), logSwitch = () => {}, logAuto = () => {}, traffic = null }) {
     Object.assign(this, { state, core, guard, persist, notify, clock, serialize, history, logSwitch, logAuto, traffic });
     this.reset();
   }
-  reset() { this.epoch = randomUUID(); this.previous = new Map(); this.metrics = {}; this.subscriptionBytes = {}; this.applicationBytes = {}; this.memory = new Map(); this.alerts = []; this.connections = []; this.lastSample = null; this.lastDelay = null; this.delays = {}; this.delayRevision = 0; this.autoChecks = []; }
+  reset() { this.epoch = randomUUID(); this.previous = new Map(); this.metrics = {}; this.subscriptionBytes = {}; this.applicationBytes = {}; this.memory = new Map(); this.alerts = []; this.connections = []; this.lastSample = null; this.lastDelay = null; this.delays = {}; this.delayRevision = 0; this.siteDelays = {}; this.siteRevision = 0; this.autoChecks = []; }
   noteAuto(scene, decision, detail = {}) {
     const entry = { at: this.clock(), sceneId: scene.id, sceneName: scene.name, mode: scene.mode, decision, ...detail };
     this.autoChecks.push(entry);
@@ -102,31 +104,51 @@ class Scheduler {
     await this.applyAuto(epoch);
     return Object.fromEntries(list.map(id => [id, Number.isFinite(this.delays[id]) ? this.delays[id] : null]));
   }
+  // 通过节点向「网站测试地址」发一次真实请求；超时、失败或超过延迟上限都算未通过。
+  async testSite(nodeId) {
+    const p = this.state().preferences, maxDelay = Math.min(30000, Math.max(100, p.siteTestMaxDelay));
+    let delay = Infinity;
+    try {
+      const result = await this.core.delay(nodeName(nodeId), p.siteTestUrl, maxDelay);
+      if (Number.isFinite(result?.delay) && result.delay > 0 && result.delay <= maxDelay) delay = result.delay;
+    } catch { /* 超时、连接失败或响应异常都按未通过处理 */ }
+    if (this.siteDelays[nodeId] !== delay) { this.siteDelays[nodeId] = delay; this.siteRevision++; }
+    return Number.isFinite(delay) ? delay : null;
+  }
   // Shared by the periodic check and manual probes: a manual query applies the same automatic decision.
   async applyAuto(epoch = this.epoch) {
     await this.serialize(async () => {
       if (this.cancelled || epoch !== this.epoch) return;
-      const state = this.state(), now = this.clock();
+      const state = this.state(), now = this.clock(), p = state.preferences;
+      const siteCache = new Map();
+      const sitePass = async node => { if (!siteCache.has(node.id)) siteCache.set(node.id, (await this.testSite(node.id)) !== null); return siteCache.get(node.id); };
       for (const scene of state.scenes) {
         if (scene.mode !== 'auto') { this.noteAuto(scene, '手动线路，不参与自动检查'); continue; }
         if (scene.temporary) { this.noteAuto(scene, '临时加速中，暂停自动选线'); continue; }
-        const pool = candidates(state, scene).filter(n => Number.isFinite(this.delays[n.id]));
-        const best = pool.sort((a, b) => this.delays[a.id] - this.delays[b.id])[0];
+        const pool = candidates(state, scene).filter(n => Number.isFinite(this.delays[n.id])).sort((a, b) => this.delays[a.id] - this.delays[b.id]);
         const detail = { lock: scene.anyCountry ? '不限国家' : scene.countryLock || '国家未知', candidates: pool.length };
-        if (!best) { this.noteAuto(scene, '无可用候选', detail); this.alert(scene, 'unavailable', scene.anyCountry ? '当前订阅没有可用候选（候选节点或允许国家筛选后为空）；保持原路线，可手动选择其他订阅或节点' : '当前订阅及锁定国家没有可用候选；保持原路线，可手动选择其他订阅或国家'); continue; }
+        if (!pool.length) { this.noteAuto(scene, '无可用候选', detail); this.alert(scene, 'unavailable', scene.anyCountry ? '当前订阅没有可用候选（候选节点或允许国家筛选后为空）；保持原路线，可手动选择其他订阅或节点' : '当前订阅及锁定国家没有可用候选；保持原路线，可手动选择其他订阅或国家'); continue; }
+        // 延迟从低到高找第一个网站测试通过的节点；更快但网站打不开的节点直接跳过。
+        let best = null;
+        for (const node of pool.slice(0, SITE_ATTEMPTS)) if (await sitePass(node)) { best = node; break; }
+        if (!best) { this.noteAuto(scene, '无可用候选', { ...detail, reason: '候选节点网站测试均未通过' }); this.alert(scene, 'unavailable', '当前订阅的候选节点网站测试均未通过；保持原路线，可手动选择其他订阅或节点'); continue; }
         const currentDelay = this.delays[scene.selected] ?? Infinity;
-        const mem = this.runtime(scene.id);
         const currentText = Number.isFinite(currentDelay) ? `${currentDelay}ms` : '超时';
         if (best.id === scene.selected) { this.noteAuto(scene, '保持：当前已是最快', { ...detail, current: currentText }); continue; }
-        const gap = currentDelay === Infinity ? Infinity : currentDelay - this.delays[best.id];
-        if (gap <= state.preferences.tolerance) { this.noteAuto(scene, '保持：差值在容差内', { ...detail, current: currentText, best: `${this.delays[best.id]}ms ${best.name}` }); continue; }
+        const mem = this.runtime(scene.id), gap = currentDelay === Infinity ? Infinity : currentDelay - this.delays[best.id];
         // A clearly faster node wins even inside the dwell window; a marginal gap waits to avoid flapping.
         const decisive = gap >= BIG_GAP;
-        const waiting = mem.switched !== null && now - mem.switched < state.preferences.dwell;
-        if (waiting && !decisive) { this.noteAuto(scene, '等待驻留期', { ...detail, current: currentText, best: `${this.delays[best.id]}ms ${best.name}` }); continue; }
+        const waiting = mem.switched !== null && now - mem.switched < p.dwell;
+        const current = pool.find(n => n.id === scene.selected);
+        const keepCurrent = !!current && (gap <= p.tolerance || (waiting && !decisive));
+        if (keepCurrent && await sitePass(current)) {
+          this.noteAuto(scene, gap <= p.tolerance ? '保持：差值在容差内' : '等待驻留期', { ...detail, current: currentText, best: `${this.delays[best.id]}ms ${best.name}` });
+          continue;
+        }
+        const currentBlocked = !!current && siteCache.get(current.id) === false;
         try {
           await this.switch(scene.id, best.id, { automatic: true });
-          this.noteAuto(scene, '已切换', { ...detail, current: currentText, to: best.name, reason: currentDelay === Infinity ? '当前节点超时' : decisive && waiting ? '明显更快（跳过驻留）' : '更快节点' });
+          this.noteAuto(scene, '已切换', { ...detail, current: currentText, to: best.name, reason: currentBlocked ? '当前节点网站测试未通过' : currentDelay === Infinity ? '当前节点超时' : decisive && waiting ? '明显更快（跳过驻留）' : '更快节点' });
         } catch (error) {
           this.noteAuto(scene, '切换失败', { ...detail, error: String(error?.message || error) });
           throw error;

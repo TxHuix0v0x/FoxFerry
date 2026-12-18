@@ -144,6 +144,20 @@ test('transient scheduler failures auto-reattach and user pause cancels recovery
     assert.equal(attempts, 2, 'manual pause cancels pending recovery');
   } finally { await service?.close(); await fs.rm(dir, { recursive: true, force: true }); }
 });
+test('website test command returns the node result and exposes it in the view', async () => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'assistant-site-'));
+  let service;
+  try {
+    service = await new Service(new Store(dir), { demo: true }).init(); clearInterval(service.timer);
+    const node = service.state.subscriptions[0].nodes[0];
+    const result = await service.command('probeSite', { nodeId: node.id });
+    assert.ok(result.result.delay > 0);
+    const viewNode = result.state.subscriptions[0].nodes.find(n => n.id === node.id);
+    assert.equal(viewNode.siteDelay, result.result.delay);
+    assert.equal(viewNode.siteFailed, false);
+    await assert.rejects(() => service.command('probeSite', { nodeId: 'missing' }), /节点不存在/);
+  } finally { await service?.close(); await fs.rm(dir, { recursive: true, force: true }); }
+});
 
 test('auto lowest latency clears the country scope and probe results reach the view', async () => {
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'assistant-probe-')); let service;
