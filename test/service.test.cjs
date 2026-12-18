@@ -152,7 +152,11 @@ test('website test command returns the node result and exposes it in the view', 
     const node = service.state.subscriptions[0].nodes[0];
     const result = await service.command('probeSite', { nodeId: node.id });
     assert.ok(result.result.delay > 0);
+    assert.equal(result.result.results.length, 4);
     const viewNode = result.state.subscriptions[0].nodes.find(n => n.id === node.id);
+    assert.equal(viewNode.siteTested, true);
+    assert.equal(viewNode.sitePassed, 4);
+    assert.equal(viewNode.siteTotal, 4);
     assert.equal(viewNode.siteDelay, result.result.delay);
     assert.equal(viewNode.siteFailed, false);
     await assert.rejects(() => service.command('probeSite', { nodeId: 'missing' }), /节点不存在/);

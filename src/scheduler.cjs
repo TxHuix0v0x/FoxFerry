@@ -11,7 +11,7 @@ class Scheduler {
     Object.assign(this, { state, core, guard, persist, notify, clock, serialize, history, logSwitch, logAuto, traffic });
     this.reset();
   }
-  reset() { this.epoch = randomUUID(); this.previous = new Map(); this.metrics = {}; this.subscriptionBytes = {}; this.applicationBytes = {}; this.memory = new Map(); this.alerts = []; this.connections = []; this.lastSample = null; this.lastDelay = null; this.delays = {}; this.delayRevision = 0; this.siteDelays = {}; this.siteRevision = 0; this.autoChecks = []; }
+  reset() { this.epoch = randomUUID(); this.previous = new Map(); this.metrics = {}; this.subscriptionBytes = {}; this.applicationBytes = {}; this.memory = new Map(); this.alerts = []; this.connections = []; this.lastSample = null; this.lastDelay = null; this.delays = {}; this.delayRevision = 0; this.siteTests = {}; this.siteRevision = 0; this.autoChecks = []; }
   noteAuto(scene, decision, detail = {}) {
     const entry = { at: this.clock(), sceneId: scene.id, sceneName: scene.name, mode: scene.mode, decision, ...detail };
     this.autoChecks.push(entry);
@@ -104,16 +104,21 @@ class Scheduler {
     await this.applyAuto(epoch);
     return Object.fromEntries(list.map(id => [id, Number.isFinite(this.delays[id]) ? this.delays[id] : null]));
   }
-  // 通过节点向「网站测试地址」发一次真实请求；超时、失败或超过延迟上限都算未通过。
+  // 通过节点依次向各「网站测试地址」发真实请求；全部成功且单个不超过上限才算通过，返回最慢一站耗时。
   async testSite(nodeId) {
     const p = this.state().preferences, maxDelay = Math.min(30000, Math.max(100, p.siteTestMaxDelay));
-    let delay = Infinity;
-    try {
-      const result = await this.core.delay(nodeName(nodeId), p.siteTestUrl, maxDelay);
-      if (Number.isFinite(result?.delay) && result.delay > 0 && result.delay <= maxDelay) delay = result.delay;
-    } catch { /* 超时、连接失败或响应异常都按未通过处理 */ }
-    if (this.siteDelays[nodeId] !== delay) { this.siteDelays[nodeId] = delay; this.siteRevision++; }
-    return Number.isFinite(delay) ? delay : null;
+    const results = await Promise.all(p.siteTestUrls.map(async url => {
+      try {
+        const result = await this.core.delay(nodeName(nodeId), url, maxDelay);
+        return { url, delay: Number.isFinite(result?.delay) && result.delay > 0 && result.delay <= maxDelay ? result.delay : null };
+      } catch { return { url, delay: null }; }
+    }));
+    const previous = this.siteTests[nodeId]?.results;
+    if (JSON.stringify(previous) !== JSON.stringify(results)) this.siteRevision++;
+    const passed = results.filter(r => r.delay !== null);
+    const delay = passed.length === results.length && passed.length ? Math.max(...passed.map(r => r.delay)) : null;
+    this.siteTests[nodeId] = { at: this.clock(), results, delay };
+    return delay;
   }
   // Shared by the periodic check and manual probes: a manual query applies the same automatic decision.
   async applyAuto(epoch = this.epoch) {

@@ -7,10 +7,10 @@ const group = id => `AS_${id}`;
 const marker = owner => `ASSISTANT_${owner.replaceAll('-', '')}`;
 const nodeName = id => `N_${id}`;
 const defaults = { delayInterval: 300000, tolerance: 50, siteTestMaxDelay: 2000, dwell: 300000, sampleInterval: 1000, averageWindow: 5000, sustained: 30000, cooldown: 300000, idleRate: 16384, idleDuration: 120000, updateInterval: 86400000 };
-const defaultSiteTestUrl = 'https://www.google.com/generate_204';
+const defaultSiteTestUrls = ['https://www.apple.com', 'https://www.github.com', 'https://www.google.com', 'https://www.youtube.com'];
 const backgroundDefaults = { mode: 'color', preset: 'white', imageId: '', imageName: '', opacity: 25, blur: 0, fit: 'cover', panelOpacity: 100, panelBlur: 0, lineDepth: 0, shadow: 0 };
 function initialState() {
-  return { version: 2, owner: randomUUID(), subscriptions: [], scenes: [], rules: [], preferences: { ...defaults, siteTestUrl: defaultSiteTestUrl, follow: false, background: { ...backgroundDefaults } }, setup: { ready: false, vergeDir: '', corePath: '' } };
+  return { version: 2, owner: randomUUID(), subscriptions: [], scenes: [], rules: [], preferences: { ...defaults, siteTestUrls: [...defaultSiteTestUrls], follow: false, background: { ...backgroundDefaults } }, setup: { ready: false, vergeDir: '', corePath: '' } };
 }
 function yaml(text) {
   if (typeof text !== 'string' || Buffer.byteLength(text) > 16 * 1024 * 1024) throw Error('配置超过 16MiB 限制');
@@ -74,8 +74,13 @@ function validateState(s, version = 2) {
   for (const [key, value] of Object.entries(defaults)) if (!Number.isFinite(s.preferences[key]) || s.preferences[key] < (['tolerance','idleRate'].includes(key) ? 0 : 1) || s.preferences[key] > 2147483647) throw Error(`设置 ${key} 数值无效`);
   if (s.preferences.sampleInterval < 250 || s.preferences.averageWindow < s.preferences.sampleInterval) throw Error('采样间隔至少 250ms，平均窗口不得短于采样间隔');
   if (s.preferences.siteTestMaxDelay < 100 || s.preferences.siteTestMaxDelay > 30000) throw Error('网站测试延迟上限需在 100 到 30000 ms 之间');
-  let siteTestUrl; try { siteTestUrl = new URL(s.preferences.siteTestUrl); } catch { siteTestUrl = null; }
-  if (typeof s.preferences.siteTestUrl !== 'string' || s.preferences.siteTestUrl.length > 500 || /[\r\n\0\s]/.test(s.preferences.siteTestUrl) || !siteTestUrl || !['http:', 'https:'].includes(siteTestUrl.protocol) || siteTestUrl.username || siteTestUrl.password) throw Error('网站测试地址无效');
+  const siteTestUrls = s.preferences.siteTestUrls;
+  if (!Array.isArray(siteTestUrls) || siteTestUrls.length < 1 || siteTestUrls.length > 10) throw Error('网站测试地址需为 1 到 10 个网址');
+  for (const raw of siteTestUrls) {
+    let siteTestUrl = null;
+    if (typeof raw === 'string' && raw.length <= 500 && !/[\r\n\0\s]/.test(raw)) try { siteTestUrl = new URL(raw); } catch { siteTestUrl = null; }
+    if (!siteTestUrl || !['http:', 'https:'].includes(siteTestUrl.protocol) || siteTestUrl.username || siteTestUrl.password) throw Error('网站测试地址无效');
+  }
   delete s.preferences.pet; delete s.preferences.position;
   const bg = s.preferences.background;
   if (bg !== undefined && (!bg || typeof bg !== 'object' || Array.isArray(bg) || !['color','image'].includes(bg.mode) || !['white','red','orange','yellow','green','cyan','blue','purple','sage','cool','warm'].includes(bg.preset) || typeof bg.imageId !== 'string' || !/^(?:[a-f0-9]{64})?$/.test(bg.imageId) || typeof bg.imageName !== 'string' || bg.imageName.length > 255 || /[\r\n\0]/.test(bg.imageName) || !Number.isInteger(bg.opacity) || bg.opacity < 0 || bg.opacity > 100 || !Number.isInteger(bg.blur) || bg.blur < 0 || bg.blur > 50 || !['cover','contain','stretch','center'].includes(bg.fit))) throw Error('背景设置无效');
@@ -84,9 +89,9 @@ function validateState(s, version = 2) {
   return s;
 }
 function upgradeState(value) {
-  if (value?.version === 2) { const next = structuredClone(value); next.preferences = { ...defaults, siteTestUrl: defaultSiteTestUrl, ...next.preferences }; const bg = next.preferences.background; if (bg == null || (typeof bg === 'object' && !Array.isArray(bg))) next.preferences.background = { ...backgroundDefaults, ...bg }; return validateState(next); }
+  if (value?.version === 2) { const next = structuredClone(value); next.preferences = { ...defaults, siteTestUrls: [...defaultSiteTestUrls], ...next.preferences }; const bg = next.preferences.background; if (bg == null || (typeof bg === 'object' && !Array.isArray(bg))) next.preferences.background = { ...backgroundDefaults, ...bg }; return validateState(next); }
   validateState(value, 1);
-  const next = structuredClone(value); next.version = 2; next.preferences = { ...defaults, siteTestUrl: defaultSiteTestUrl, ...next.preferences }; next.preferences.background ??= { ...backgroundDefaults };
+  const next = structuredClone(value); next.version = 2; next.preferences = { ...defaults, siteTestUrls: [...defaultSiteTestUrls], ...next.preferences }; next.preferences.background ??= { ...backgroundDefaults };
   next.rules.forEach(r => { r.processPaths = []; });
   next.setup.needsUpgradeConfirmation = true;
   return validateState(next);
@@ -131,4 +136,4 @@ function compile(state, base = {}) {
 function routingFingerprint(config) { return hash(JSON.stringify([config.rules, config['proxy-groups'], config.proxies, config['rule-providers']])); }
 function sceneForConnection(state, connection) { return state.scenes.find(s => connection.chains?.includes(group(s.id))) || null; }
 function matchRule(rule, processName, host, processPath = '') { return ((!rule.processes.length && !rule.processPaths?.length) || rule.processes.some(p => p.toLowerCase() === processName.toLowerCase()) || rule.processPaths?.some(p => p.toLowerCase() === processPath.toLowerCase())) && (!rule.domains.length || rule.domains.some(d => host.toLowerCase() === d.toLowerCase() || host.toLowerCase().endsWith(`.${d.toLowerCase()}`))); }
-module.exports = { initialState, yaml, stringify, parseNodes, nodes, country, candidates, safeText, validateState, upgradeState, pathPattern, expression, compile, group, marker, nodeName, hash, defaults, defaultSiteTestUrl, backgroundDefaults, routingFingerprint, sceneForConnection, matchRule };
+module.exports = { initialState, yaml, stringify, parseNodes, nodes, country, candidates, safeText, validateState, upgradeState, pathPattern, expression, compile, group, marker, nodeName, hash, defaults, defaultSiteTestUrls, backgroundDefaults, routingFingerprint, sceneForConnection, matchRule };

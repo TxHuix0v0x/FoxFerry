@@ -121,18 +121,21 @@ test('manual selection preserves same-subscription candidate edits and choosing 
   await f.scheduler.switch(s.id, f.state.subscriptions[2].nodes[0].id, { temporary: true }); assert.ok(s.temporary);
   await f.scheduler.switch(s.id, f.state.subscriptions[1].nodes[0].id); assert.equal(s.temporary, undefined);
 });
-test('website test uses the configured URL, rejects slow responses and records results', async () => {
+test('website test checks every configured URL, rejects slow sites and records results', async () => {
   const f = fixture(); const node = f.state.subscriptions[0].nodes[0]; const calls = [];
-  f.state.preferences.siteTestUrl = 'https://example.test/'; f.state.preferences.siteTestMaxDelay = 1000;
-  f.core.delay = async (name, url, timeout) => { calls.push([name, url, timeout]); return { delay: 1500 }; };
+  f.state.preferences.siteTestUrls = ['https://a.test/', 'https://b.test/']; f.state.preferences.siteTestMaxDelay = 1000;
+  f.core.delay = async (name, url, timeout) => { calls.push([name, url, timeout]); return { delay: url.includes('b.test') ? 1500 : 400 }; };
   const revision = f.scheduler.siteRevision;
   assert.equal(await f.scheduler.testSite(node.id), null);
-  assert.deepEqual(calls[0], [nodeName(node.id), 'https://example.test/', 1000]);
-  assert.equal(f.scheduler.siteDelays[node.id], Infinity);
+  assert.deepEqual(calls.map(c => c.slice(1)), [['https://a.test/', 1000], ['https://b.test/', 1000]]);
+  assert.equal(calls[0][0], nodeName(node.id));
+  assert.equal(f.scheduler.siteTests[node.id].results[0].delay, 400);
+  assert.equal(f.scheduler.siteTests[node.id].results[1].delay, null);
+  assert.equal(f.scheduler.siteTests[node.id].delay, null);
   assert.ok(f.scheduler.siteRevision > revision);
   f.core.delay = async () => ({ delay: 320 });
   assert.equal(await f.scheduler.testSite(node.id), 320);
-  assert.equal(f.scheduler.siteDelays[node.id], 320);
+  assert.equal(f.scheduler.siteTests[node.id].delay, 320);
 });
 test('auto selection skips a faster node that fails its website test and replaces a broken current node', async () => {
   const f = fixture(); const scene = f.state.scenes[0]; const [fast, backup] = f.state.subscriptions[0].nodes;
@@ -147,8 +150,8 @@ test('auto selection skips a faster node that fails its website test and replace
   install(name => name === nodeName(fast.id) ? 5 : 100);
   await f.scheduler.checkDelays();
   assert.equal(scene.selected, backup.id, 'fastest failing node is skipped');
-  assert.equal(f.scheduler.siteDelays[fast.id], Infinity);
-  assert.equal(f.scheduler.siteDelays[backup.id], 40);
+  assert.equal(f.scheduler.siteTests[fast.id].delay, null);
+  assert.equal(f.scheduler.siteTests[backup.id].delay, 40);
   site = new Map([[nodeName(backup.id), false], [nodeName(fast.id), 30]]);
   install(name => name === nodeName(fast.id) ? 45 : 50);
   await f.scheduler.checkDelays();

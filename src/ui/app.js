@@ -21,11 +21,15 @@ function schedulingValues() {
     values[key] = value;
   }
   if (values.sampleInterval < 250 || values.averageWindow < values.sampleInterval) throw Error('采样间隔至少 250ms，平均窗口不得短于采样间隔');
-  const siteUrl = $('set-siteTestUrl')?.value.trim();
-  if (siteUrl !== undefined) {
-    let parsed; try { parsed = new URL(siteUrl); } catch { parsed = null; }
-    if (!parsed || !['http:', 'https:'].includes(parsed.protocol) || parsed.username || parsed.password) throw Error('请填写有效的网站测试地址（http:// 或 https://）');
-    values.siteTestUrl = siteUrl;
+  const siteUrlBox = $('set-siteTestUrls');
+  if (siteUrlBox) {
+    const urls = siteUrlBox.value.split(/\r?\n/).map(x => x.trim()).filter(Boolean);
+    if (urls.length < 1 || urls.length > 10) throw Error('网站测试地址需填写 1 到 10 个网址（每行一个）');
+    for (const raw of urls) {
+      let parsed; try { parsed = new URL(raw); } catch { parsed = null; }
+      if (!parsed || !['http:', 'https:'].includes(parsed.protocol) || parsed.username || parsed.password) throw Error(`网站测试地址无效：${raw}`);
+    }
+    values.siteTestUrls = urls;
   }
   return values;
 }
@@ -99,7 +103,7 @@ function subName(id) { return state.subscriptions.find(s => s.id === id)?.name |
 function nodeName(id) { return allNodes().find(n => n.id === id)?.name || '不可用 · 拒绝连接'; }
 function sceneLabel(id) { if (id === state.defaultSceneId) return '默认线路'; const refs = state.rules.filter(r => r.sceneId === id); return refs.length === 1 ? refs[0].name : (state.scenes.find(s => s.id === id)?.name || '其他 / 直连') + (refs.length > 1 ? '（共享旧线路）' : ''); }
 const delayText = node => node.delay ? `${node.delay} ms` : node.delayFailed ? '超时' : '—';
-const siteText = node => node.siteDelay ? `${node.siteDelay} ms` : node.siteFailed ? '未通过' : '—';
+const siteText = node => !node.siteTested ? '—' : `${node.sitePassed}/${node.siteTotal}${node.siteFailed ? ' 未全过' : ' · ' + node.siteDelay + ' ms'}`;
 function setStatus() {
   const el = $('status'), retry = !state.demo && state.paused;
   el.textContent = state.status + (retry ? ' · 点击重新接入' : '');
@@ -207,7 +211,7 @@ function updateOverview() {
     const s = state.scenes.find(s => s.id === t.sceneId), m = state.metrics[s.id] || {}, node = allNodes().find(n => n.id === s.selected), inherited = !!t.ruleId && s.id === state.defaultSceneId, shared = state.rules.filter(r => r.sceneId === s.id).length > 1;
     const text = (field, value) => { el.querySelector(`[data-field="${field}"]`).textContent = value; };
     text('name',t.name); text('mode',`${!t.ruleId ? '日常默认' : inherited ? '跟随默认线路' : shared ? '共享旧线路' : '独立线路'} · ${s.temporary ? '临时加速' : s.mode === 'auto' ? (s.anyCountry ? '最低延迟自动' : '同国自动') : '手动锁定'} · ${s.anyCountry ? '不限国家' : (s.countryLock || '国家未知')}`);
-    text('subscription',subName(s.subscriptionId)); text('node',`${nodeName(s.selected)} · ${node?.countrySource || '未知'}${node?.delay ? ' · ' + node.delay + 'ms' : node?.delayFailed ? ' · 超时' : ''}${node?.siteDelay ? ' · 网站 ' + node.siteDelay + 'ms' : node?.siteFailed ? ' · 网站未通过' : ''}${node?.udp === false ? ' · UDP 不支持（拒绝回落）' : ''}`);
+    text('subscription',subName(s.subscriptionId)); text('node',`${nodeName(s.selected)} · ${node?.countrySource || '未知'}${node?.delay ? ' · ' + node.delay + 'ms' : node?.delayFailed ? ' · 超时' : ''}${node?.siteTested ? ' · 网站 ' + node.sitePassed + '/' + node.siteTotal + (node.siteFailed ? '' : ' ' + node.siteDelay + 'ms') : ''}${node?.udp === false ? ' · UDP 不支持（拒绝回落）' : ''}`);
     text('speed',inherited || (t.ruleId && shared) ? '共享线路' : format(m.speed) + '/s'); text('connections',`${m.connections || 0} 条线路连接 · 旧路线 ${m.oldConnections || 0} 条`);
     setHtml(el.querySelector('[data-field="actions"]'), button(t.ruleId ? 'entry-choose' : 'choose','选择路线',`data-id="${t.ruleId || s.id}"`) + (s.temporary && (!t.ruleId || !inherited && !shared) ? button(t.ruleId ? 'entry-restore' : 'restore','恢复',`data-id="${t.ruleId || s.id}"`) : '') + (s.selected ? button('probe-site','网站测试',`data-id="${s.selected}"`) : ''));
   });
@@ -244,7 +248,7 @@ function switchLog(subId) {
   const body = rows.length ? `<table class="nodes"><thead><tr><th>时间</th><th>线路</th><th>节点变化</th><th>原因</th></tr></thead><tbody>${rows.map(x => `<tr><td>${new Date(x.at).toLocaleString()}</td><td>${esc(x.sceneName || '')}</td><td>${esc(x.from || '—')} → ${esc(x.to || '—')}</td><td>${esc(switchReasons[x.reason] || x.reason || '')}</td></tr>`).join('')}</tbody></table>` : '<p class="muted">尚未记录到切换：FoxFerry 自动或手动换线后会显示在这里。</p>';
   return `<details class="switch-log" ${ui.openSwitches === subId ? 'open' : ''} data-switch="${subId}"><summary>节点切换记录（${rows.length}）</summary>${body}</details>`;
 }
-function subscriptions() {  return `<div class="section-head"><h2>统一管理，独立更新</h2><div class="actions">${button('import', '读取 Verge 订阅')}${button('add-sub', '＋ 添加订阅', '', 'primary')}</div></div><p class="muted">Verge 订阅由 Verge 更新；助手添加的订阅默认每日更新。仅支持含 proxies 的 Mihomo YAML。</p>${state.subscriptions.map(s => `<article class="panel subscription"><div class="section-head"><div><h3>${esc(s.name)}</h3><p class="muted">${s.kind === 'verge' ? 'Verge 引用' : s.kind === 'url' ? 'HTTPS 订阅' : '本地文件'} · ${s.nodes.length} 个节点 · 更新于 ${new Date(s.updatedAt).toLocaleString()}</p></div><div class="actions">${button('probe-delays', '查询节点延迟', `data-id="${s.id}"`)}${button('refresh', '更新', `data-id="${s.id}"`)}${button('remove-sub', '移除', `data-id="${s.id}"`, 'danger')}</div></div>${s.error ? `<p class="notice">${esc(s.error)}</p>` : ''}<small>本次观测 ${format(state.subscriptionBytes[s.id] || 0)}</small><details ${ui.openSub === s.id ? 'open' : ''} data-sub="${s.id}"><summary>查看节点与国家来源</summary><table class="nodes"><thead><tr><th>节点</th><th>国家</th><th>来源</th><th>延迟</th><th>网站测试</th><th>检测</th></tr></thead><tbody>${s.nodes.map(n => `<tr><td>${esc(n.name)}</td><td>${esc(n.country || '未知')}</td><td>${esc(n.countrySource)}</td><td>${delayText(n)}</td><td>${siteText(n)} ${button('probe-site', '网站测试', `data-id="${n.id}"`)}</td><td>${button('probe', '检测实际出口', `data-id="${n.id}"`)}</td></tr>`).join('')}</tbody></table><p class="notice">「查询节点延迟」向该订阅每个节点各发一次小请求，延迟高低不代表带宽；「网站测试」按设置中的测试地址向节点发一次真实请求，确认节点能真正打开网站（自动选线也会用它复核选中节点）；「检测实际出口」使用独立测试内核向 Cloudflare 发送少量流量，不改业务组选择；名称标注并非已验证地理位置。</p></details>${switchLog(s.id)}</article>`).join('') || '<div class="panel empty">尚未添加订阅。可先读取 Verge 已导入的订阅。</div>'}`;
+function subscriptions() {  return `<div class="section-head"><h2>统一管理，独立更新</h2><div class="actions">${button('import', '读取 Verge 订阅')}${button('add-sub', '＋ 添加订阅', '', 'primary')}</div></div><p class="muted">Verge 订阅由 Verge 更新；助手添加的订阅默认每日更新。仅支持含 proxies 的 Mihomo YAML。</p>${state.subscriptions.map(s => `<article class="panel subscription"><div class="section-head"><div><h3>${esc(s.name)}</h3><p class="muted">${s.kind === 'verge' ? 'Verge 引用' : s.kind === 'url' ? 'HTTPS 订阅' : '本地文件'} · ${s.nodes.length} 个节点 · 更新于 ${new Date(s.updatedAt).toLocaleString()}</p></div><div class="actions">${button('probe-delays', '查询节点延迟', `data-id="${s.id}"`)}${button('refresh', '更新', `data-id="${s.id}"`)}${button('remove-sub', '移除', `data-id="${s.id}"`, 'danger')}</div></div>${s.error ? `<p class="notice">${esc(s.error)}</p>` : ''}<small>本次观测 ${format(state.subscriptionBytes[s.id] || 0)}</small><details ${ui.openSub === s.id ? 'open' : ''} data-sub="${s.id}"><summary>查看节点与国家来源</summary><table class="nodes"><thead><tr><th>节点</th><th>国家</th><th>来源</th><th>延迟</th><th>网站测试</th><th>检测</th></tr></thead><tbody>${s.nodes.map(n => `<tr><td>${esc(n.name)}</td><td>${esc(n.country || '未知')}</td><td>${esc(n.countrySource)}</td><td>${delayText(n)}</td><td>${siteText(n)} ${button('probe-site', '网站测试', `data-id="${n.id}"`)}</td><td>${button('probe', '检测实际出口', `data-id="${n.id}"`)}</td></tr>`).join('')}</tbody></table><p class="notice">「查询节点延迟」向该订阅每个节点各发一次小请求，延迟高低不代表带宽；「网站测试」依次访问设置中的全部测试网站，确认节点能真正打开这些网站（自动选线也会用它复核选中节点）；「检测实际出口」使用独立测试内核向 Cloudflare 发送少量流量，不改业务组选择；名称标注并非已验证地理位置。</p></details>${switchLog(s.id)}</article>`).join('') || '<div class="panel empty">尚未添加订阅。可先读取 Verge 已导入的订阅。</div>'}`;
 }
 
 function setup() {
@@ -253,7 +257,7 @@ function setup() {
 
 function settings() {
   const fields = [['delayInterval', '延迟检查周期', '秒', 1000], ['tolerance', '自动切换容差', 'ms', 1], ['siteTestMaxDelay', '网站测试延迟上限', 'ms', 1], ['dwell', '自动切换最短驻留', '秒', 1000], ['sampleInterval', '流量采样间隔', 'ms', 1], ['averageWindow', '流量平均窗口', '秒', 1000], ['sustained', '持续超过提醒线', '秒', 1000], ['cooldown', '同线路提醒最短间隔', '秒', 1000], ['idleRate', '临时加速空闲线', 'KiB/s', 1024], ['idleDuration', '连续空闲恢复时间', '秒', 1000], ['updateInterval', '助手订阅更新周期', '小时', 3600000]];
-  return `<div id="background-settings" class="panel background-settings">${backgroundControls()}</div><div class="panel"><h2>Clash Verge 联动</h2><p class="muted">更改后自动保存。 <span id="settings-save-status" role="status">${esc(settingsSaveStatus)}</span></p><div class="setting-row"><div><label><input type="checkbox" id="set-follow" ${state.preferences.follow ? 'checked' : ''} ${state.demo ? 'disabled' : ''}>跟随 Clash Verge 启停</label><small>安装版同时登记登录启动助手；后台启动助手会保留，手动退出后本次会话不再拉起。</small></div></div><div class="section-head"><h2>调度参数</h2></div><div class="setting-row"><div><label for="set-siteTestUrl">网站测试地址</label><small>自动选线按延迟选出节点后，会通过该地址做一次网站测试；打不开或超过延迟上限就换下一个候选节点。</small></div><input id="set-siteTestUrl" data-site-url type="url" value="${esc(state.preferences.siteTestUrl)}"></div>${fields.map(([id, label, unit, scale]) => `<div class="setting-row"><label for="set-${id}">${label} <small>${unit}</small></label><input type="number" id="set-${id}" data-scale="${scale}" min="0" step="any" value="${state.preferences[id] / scale}"></div>`).join('')}<div class="section-head">${button('reset-scheduling', '恢复默认调度参数')}<span id="scheduling-save-status" role="status" class="muted">${esc(settingsSaveStatus)}</span></div></div>`;
+  return `<div id="background-settings" class="panel background-settings">${backgroundControls()}</div><div class="panel"><h2>Clash Verge 联动</h2><p class="muted">更改后自动保存。 <span id="settings-save-status" role="status">${esc(settingsSaveStatus)}</span></p><div class="setting-row"><div><label><input type="checkbox" id="set-follow" ${state.preferences.follow ? 'checked' : ''} ${state.demo ? 'disabled' : ''}>跟随 Clash Verge 启停</label><small>安装版同时登记登录启动助手；后台启动助手会保留，手动退出后本次会话不再拉起。</small></div></div><div class="section-head"><h2>调度参数</h2></div><div class="setting-row"><div><label for="set-siteTestUrls">网站测试地址（每行一个，最多 10 个）</label><small>默认 4 个：Apple、GitHub、Google、YouTube。自动选线要求节点把全部地址都访问成功且都不超过延迟上限，否则换下一个候选节点。</small></div><textarea id="set-siteTestUrls" data-site-urls rows="4">${esc(state.preferences.siteTestUrls.join('\n'))}</textarea></div>${fields.map(([id, label, unit, scale]) => `<div class="setting-row"><label for="set-${id}">${label} <small>${unit}</small></label><input type="number" id="set-${id}" data-scale="${scale}" min="0" step="any" value="${state.preferences[id] / scale}"></div>`).join('')}<div class="section-head">${button('reset-scheduling', '恢复默认调度参数')}<span id="scheduling-save-status" role="status" class="muted">${esc(settingsSaveStatus)}</span></div></div>`;
 }
 
 function about() {
@@ -317,7 +321,7 @@ function choose(sceneId, alertId, ruleId) {
     }
     const value={nodeId:$('choose-node').value,temporary:$('choose-temp').checked,reconnect:$('choose-reconnect').checked,alertId:alertId||null}; const result=await call(ruleId?'switchRoutingEntry':'switch',ruleId?{...value,id:ruleId}:{...value,sceneId}); if(result?.warning)message(result.warning);
   });
-  const fill=()=>{ if(!$('choose-node'))return; const live=state.scenes.find(s=>s.id===scene.id)||scene; const current=$('choose-node').value||live.selected; $('choose-node').innerHTML=state.subscriptions.find(s=>s.id===$('choose-sub').value)?.nodes.map(n=>option(n.id,`${n.name} · ${n.country||'未知'} (${n.countrySource}) · ${delayText(n)}${n.siteDelay||n.siteFailed?' · 网站 '+siteText(n):''}`,current)).join('')||'<option value="">没有可用节点</option>'; };
+  const fill=()=>{ if(!$('choose-node'))return; const live=state.scenes.find(s=>s.id===scene.id)||scene; const current=$('choose-node').value||live.selected; $('choose-node').innerHTML=state.subscriptions.find(s=>s.id===$('choose-sub').value)?.nodes.map(n=>option(n.id,`${n.name} · ${n.country||'未知'} (${n.countrySource}) · ${delayText(n)}${n.siteTested?' · 网站 '+n.sitePassed+'/'+n.siteTotal+(n.siteFailed?'':' '+n.siteDelay+'ms'):''}`,current)).join('')||'<option value="">没有可用节点</option>'; };
   $('choose-sub').addEventListener('change',()=>{ fill(); $('choose-same').checked=false; $('choose-auto').checked=false; }); ui.chooseFill=fill; fill();
   // Changing the node keeps the chosen automatic mode: the node then only selects the country to lock.
   const exclusive=(id,others)=>$(id).addEventListener('change',()=>{ if($(id).checked) for(const other of others) $(other).checked=false; });
@@ -372,7 +376,13 @@ async function act(action,el) {
       const sub=state.subscriptions.find(s=>s.nodes.some(n=>n.id===id)); if(sub) ui.openSub=sub.id;
       message('正在通过节点做网站测试…');
       const result=await call('probeSite',{nodeId:id});
-      message(result?.delay!=null?`网站测试通过：${result.delay} ms`:`网站测试未通过（失败、超时或超过 ${state.preferences.siteTestMaxDelay} ms 上限）`);
+      const list=result?.results||[];
+      if(result?.delay!=null) message(`网站测试通过：${list.length}/${list.length}，最慢 ${result.delay} ms`);
+      else {
+        const host=url=>{try{return new URL(url).hostname.replace(/^www\./,'');}catch{return url;}};
+        const failed=list.filter(r=>r.delay===null).map(r=>host(r.url));
+        message(`网站测试未通过：${list.length-failed.length}/${list.length}${failed.length?`（${failed.join('、')} 失败或超过 ${state.preferences.siteTestMaxDelay} ms）`:''}`, true);
+      }
       break;
     }
     case 'choose-probe': {
@@ -414,14 +424,14 @@ document.addEventListener('click',async event=>{
 });
 document.addEventListener('input',event=>{
   const el=event.target;
-  if(el.matches('[data-scale],[data-site-url]'))scheduleScheduling();
+  if(el.matches('[data-scale],[data-site-urls]'))scheduleScheduling();
   if(el.name==='background-mode'){backgroundDraft.mode=el.value;applyBackground();saveBackground();}
   if(el.id==='background-opacity'||el.id==='background-blur'){const key=el.id.slice(11);backgroundDraft[key]=Number(el.value);$(`background-${key}-value`).textContent=el.value+(key==='opacity'?'%':' px');applyBackground();scheduleBackgroundSave();}
   if(el.id==='panel-opacity'||el.id==='panel-blur'){const key=el.id==='panel-opacity'?'panelOpacity':'panelBlur';backgroundDraft[key]=Number(el.value);$(`${el.id}-value`).textContent=el.value+(key==='panelOpacity'?'%':' px');applyBackground();scheduleBackgroundSave();}
   if(el.id==='line-depth'||el.id==='panel-shadow'){const key=el.id==='line-depth'?'lineDepth':'shadow';backgroundDraft[key]=Number(el.value);const out=$(el.id+'-value');if(out)out.textContent=el.value+'%';applyBackground();scheduleBackgroundSave();}
   if(el.id==='background-fit'){backgroundDraft.fit=el.value;applyBackground();saveBackground();}
 });
-document.addEventListener('change',async event=>{const el=event.target;if(el.id==='connection-subscription'){ui.connectionSubscription=el.value;try{await fetchConnections(pager.paused?'snapshot':'live',1);if(page==='overview')updateConnections();}catch(error){message(error.message,true);}return;}if(['background-opacity','background-blur','panel-opacity','panel-blur','line-depth','panel-shadow'].includes(el.id))saveBackground();if(el.matches('[data-scale],[data-site-url]'))scheduleScheduling(true);if(el.id==='set-follow')saveDesktopSetting(el);});
+document.addEventListener('change',async event=>{const el=event.target;if(el.id==='connection-subscription'){ui.connectionSubscription=el.value;try{await fetchConnections(pager.paused?'snapshot':'live',1);if(page==='overview')updateConnections();}catch(error){message(error.message,true);}return;}if(['background-opacity','background-blur','panel-opacity','panel-blur','line-depth','panel-shadow'].includes(el.id))saveBackground();if(el.matches('[data-scale],[data-site-urls]'))scheduleScheduling(true);if(el.id==='set-follow')saveDesktopSetting(el);});
 async function fetchConnections(mode = pager.paused ? 'snapshot' : 'live', target = pager.page) {
   if (!Number.isInteger(target) || target < 1) return;
   const request = ++connectionRequest, result = await call('connections', { mode, page:target, subscriptionId:ui.connectionSubscription });
