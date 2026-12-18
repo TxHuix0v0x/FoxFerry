@@ -37,6 +37,7 @@ async function kernelStampSafe(identity) {
 class Service {
   constructor(store, { notify = () => {}, demo = false } = {}) {
     this.store = store; this.demo = demo; this.notify = notify; this.status = '尚未接入，请完成首次向导'; this.queue = Promise.resolve(); this.paused = true; this.errors = []; this.discovery = null; this.expected = null; this.tickBusy = false;
+    this.retryTimer = null; this.recoveryAttempts = 0; this.recoveryDelays = [1500, 3000, 5000, 8000, 12000, 15000, 15000, 15000];
     this.file = path.join(store.dir, 'assistant-owned.yaml'); this.runtimeLog = path.join(store.dir, 'runtime.log'); this.lastObserve = 0; this.lastRefresh = 0;
     this.connectionHistory = new ConnectionHistory();
     this.traffic = new TrafficHistory(store.dir); this.switchLog = []; this.lastTrafficFlush = 0;
@@ -113,7 +114,28 @@ class Service {
     }
     try { await fs.rm(this.journal); } catch { this.errors.push({ at: Date.now(), message: '路线已保存，事务标记待重启清理' }); }
   }
-  fail(error) { this.paused = true; this.status = redact(error.message || '运行失败'); this.record('fail', { status: this.status }); clearTimeout(this.timer); this.scheduler?.invalidate(); this.errors = [...this.errors.slice(-9), { at: Date.now(), message: this.status }]; }
+  fail(error) { this.paused = true; this.status = redact(error.message || '运行失败'); this.record('fail', { status: this.status }); clearTimeout(this.timer); this.scheduler?.invalidate(); this.errors = [...this.errors.slice(-9), { at: Date.now(), message: this.status }]; this.scheduleRecovery(); }
+  // Clash Verge 重启内核或升级重载配置时，控制管道/策略组会短暂不一致；这种失败隔几秒自动重新接入几次，
+  // 成功了直接恢复调度，不再每次都要求手动点「重新接入」。用户主动暂停不会走到这里。
+  scheduleRecovery() {
+    if (this.demo || this.closed || this.retryTimer || !this.state.setup.ready) return;
+    if (this.recoveryAttempts >= this.recoveryDelays.length) return;
+    this.retryTimer = setTimeout(() => {
+      this.retryTimer = null;
+      if (this.closed || !this.paused) return;
+      this.recoveryAttempts++;
+      this.serial(() => this.attach()).then(() => {
+        this.recoveryAttempts = 0;
+        this.record('auto', { sceneId: 'recover', sceneName: '自动恢复', mode: 'auto', decision: '已自动重新接入' });
+        this.scheduleSample();
+      }).catch(error => {
+        this.status = redact(error.message || '运行失败');
+        if (this.recoveryAttempts >= this.recoveryDelays.length) this.errors = [...this.errors.slice(-9), { at: Date.now(), message: `自动重新接入失败：${this.status}` }];
+        this.scheduleRecovery();
+      });
+    }, this.recoveryDelays[this.recoveryAttempts]);
+    this.retryTimer.unref?.();
+  }
   async scan() {
     if (this.demo) return { demo: true, dir: '模拟配置', corePath: '模拟内核', running: true, controller: '模拟接口' };
     this.discovery = await discover(this.state.setup);
@@ -293,6 +315,7 @@ class Service {
     const { proxies } = await this.core.proxies(); const next = structuredClone(this.state);
     for (const s of next.scenes) { const active = M.nodes(next).find(n => M.nodeName(n.id) === proxies[M.group(s.id)]?.now); if (active) { s.selected = active.id; s.subscriptionId = active.subscriptionId; s.countryLock = M.country(active); } else s.selected = null; }
     next.setup.ready = true; delete next.setup.needsUpgradeConfirmation; await this.store.save(next); this.makeScheduler(); this.paused = false; this.status = '调度运行中';
+    clearTimeout(this.retryTimer); this.retryTimer = null; this.recoveryAttempts = 0;
     // Re-apply automatically when the compiled profile is stale (e.g. after an app upgrade changed the compiler).
     try {
       const generated = M.compile(next, this.discovery.config);
@@ -372,7 +395,7 @@ class Service {
           case 'reset-scheduling': { const next = structuredClone(this.state); Object.assign(next.preferences, M.defaults); await this.store.save(next); break; }
           case 'prepare': result = await this.prepare(); break;
           case 'attach': await this.attach(); break;
-          case 'pause': this.paused = true; this.status = '用户已暂停调度'; this.scheduler?.invalidate(); break;
+          case 'pause': clearTimeout(this.retryTimer); this.retryTimer = null; this.recoveryAttempts = 0; this.paused = true; this.status = '用户已暂停调度'; this.scheduler?.invalidate(); break;
           case 'switch': if (this.paused) throw Error('请先接入调度'); await this.checkKernel(true); result = await this.scheduler.switch(value.sceneId, value.nodeId, value); break;
           case 'restore': if (this.paused) throw Error('请先接入调度'); await this.scheduler.restore(value.sceneId); break;
           case 'auto': { if (this.paused) throw Error('请先接入调度'); await this.guard(); const next = structuredClone(this.state); const s = next.scenes.find(s => s.id === value.sceneId); if (!s || s.temporary) throw Error('请先结束临时加速'); s.mode = 'auto'; if (value.anyCountry) s.anyCountry = true; else { delete s.anyCountry; if (value.country) s.countryLock = value.country; else if (!s.countryLock) s.countryLock = M.country(M.nodes(next).find(n => n.id === s.selected)); } if (this.applyAutoTarget(next, s, value)) await this.commit(next); else await this.store.save(next); this.scheduler.invalidate(); this.scheduler.lastDelay = null; break; }
@@ -446,7 +469,7 @@ class Service {
     await this.store.save(next); this.scheduler?.invalidate(); return { country: detected };
   }
   async close() {
-    this.closed = true; clearTimeout(this.timer); if (this.scheduler) this.scheduler.cancelled = true;
+    this.closed = true; clearTimeout(this.timer); clearTimeout(this.retryTimer); if (this.scheduler) this.scheduler.cancelled = true;
     // Shutdown must not wait for an in-flight latency check or a queued command; anything still
     // running is abandoned when the process exits. Two seconds per stage keeps quitting snappy.
     const bounded = (work, ms = 2000) => Promise.race([Promise.resolve(work).catch(() => {}), new Promise(resolve => setTimeout(resolve, ms))]);

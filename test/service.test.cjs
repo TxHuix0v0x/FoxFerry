@@ -116,6 +116,35 @@ test('a re-added Verge subscription with a new uid keeps scenes and nodes bound'
   assert.match(state.subscriptions.find(s => s.id === newId).error, /已移除/);
 });
 
+test('transient scheduler failures auto-reattach and user pause cancels recovery', async () => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'assistant-retry-'));
+  let service;
+  try {
+    const { state } = createDemo(); state.setup.ready = true;
+    service = new Service({ state, dir });
+    service.recoveryDelays = [10, 10, 10];
+    service.scheduleSample = () => {};
+    let attempts = 0;
+    service.attach = async () => {
+      attempts++;
+      if (attempts < 2) throw Error('运行策略组被修改，调度已暂停');
+      service.paused = false; service.status = '调度运行中';
+    };
+    service.fail(Error('运行策略组被修改，调度已暂停'));
+    assert.equal(service.paused, true);
+    await new Promise(resolve => setTimeout(resolve, 120));
+    assert.equal(attempts, 2, 'failed attach is retried automatically');
+    assert.equal(service.paused, false);
+    assert.equal(service.status, '调度运行中');
+    service.fail(Error('Verge 已切换到其他订阅，调度已暂停'));
+    await service.command('pause');
+    assert.equal(service.retryTimer, null);
+    assert.equal(service.paused, true);
+    await new Promise(resolve => setTimeout(resolve, 60));
+    assert.equal(attempts, 2, 'manual pause cancels pending recovery');
+  } finally { await service?.close(); await fs.rm(dir, { recursive: true, force: true }); }
+});
+
 test('auto lowest latency clears the country scope and probe results reach the view', async () => {
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'assistant-probe-')); let service;
   try {
