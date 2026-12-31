@@ -39,7 +39,8 @@ function parseNodes(text, subscriptionId) {
 }
 function nodes(state) { return state.subscriptions.flatMap(s => s.nodes || []); }
 function country(node) { return node?.detectedCountry || node?.nameCountry || null; }
-const warnedNode = node => /⚠/u.test(node?.name || '');
+const warningMark = /[!！⚠❗❕‼⁉❌⛔🚫🚨🛑🚧]|警告|维护|故障|失效|不可用|无可用|下线|停用/u;
+const warnedNode = node => warningMark.test(node?.name || '');
 function candidates(state, scene, scoped = true) {
   return nodes(state).filter(n => n.subscriptionId === scene.subscriptionId && (!scene.candidates?.length || scene.candidates.includes(n.id)) && (!scene.countries?.length || scene.countries.includes(country(n))) && (!scoped || scene.anyCountry === true || (!!scene.countryLock && country(n) === scene.countryLock)));
 }

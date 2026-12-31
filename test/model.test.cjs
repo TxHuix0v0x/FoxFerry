@@ -70,6 +70,6 @@ test('older v2 state gains default website test settings and validates the URL l
   assert.throws(() => M.validateState({ ...next, preferences: { ...next.preferences, siteTestUrls: ['ftp://example.com/'] } }), /网站测试地址无效/);
   assert.throws(() => M.validateState({ ...next, preferences: { ...next.preferences, siteTestUrls: ['https://user:pass@example.com/'] } }), /网站测试地址无效/);
   assert.throws(() => M.validateState({ ...next, preferences: { ...next.preferences, siteTestUrls: [] } }), /网站测试地址/);
-  assert.equal(M.warnedNode({ name: '香港-3 [x10][⚠️][直连]' }), true);
-  assert.equal(M.warnedNode({ name: '香港-4 [x6][直连]' }), false);
+  for (const name of ['香港-3 [x10][⚠️][直连]', '日本-1 ❗', '美国-2 ‼️', '新加坡-1 ❕', '香港-2 ❌', '台湾-1 ⛔', '香港-1 🚫', '日本-2 🚨', '香港-3 !', '香港-4 ！', '节点维护中', '线路故障', '即将下线', '无可用节点，请检查套餐是否到期']) assert.equal(M.warnedNode({ name }), true, name);
+  for (const name of ['香港-4 [x6][直连]', '剩余流量：448.74 GB', '*** [ 记得每日更新订阅 ] ***', '3元100G https://一元机场.机场发布页.com', '日本-1 [x3][直连]']) assert.equal(M.warnedNode({ name }), false, name);
 });
