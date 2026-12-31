@@ -70,4 +70,6 @@ test('older v2 state gains default website test settings and validates the URL l
   assert.throws(() => M.validateState({ ...next, preferences: { ...next.preferences, siteTestUrls: ['ftp://example.com/'] } }), /网站测试地址无效/);
   assert.throws(() => M.validateState({ ...next, preferences: { ...next.preferences, siteTestUrls: ['https://user:pass@example.com/'] } }), /网站测试地址无效/);
   assert.throws(() => M.validateState({ ...next, preferences: { ...next.preferences, siteTestUrls: [] } }), /网站测试地址/);
+  assert.equal(M.warnedNode({ name: '香港-3 [x10][⚠️][直连]' }), true);
+  assert.equal(M.warnedNode({ name: '香港-4 [x6][直连]' }), false);
 });

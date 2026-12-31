@@ -1,6 +1,6 @@
 'use strict';
 const { randomUUID } = require('node:crypto');
-const { nodes, candidates, country, group, nodeName } = require('./model.cjs');
+const { nodes, candidates, country, group, nodeName, warnedNode } = require('./model.cjs');
 const { ConnectionHistory } = require('./connection-history.cjs');
 // Gap at which a clearly faster node overrides the dwell window.
 const BIG_GAP = 150;
@@ -130,7 +130,8 @@ class Scheduler {
       for (const scene of state.scenes) {
         if (scene.mode !== 'auto') { this.noteAuto(scene, '手动线路，不参与自动检查'); continue; }
         if (scene.temporary) { this.noteAuto(scene, '临时加速中，暂停自动选线'); continue; }
-        const pool = candidates(state, scene).filter(n => Number.isFinite(this.delays[n.id])).sort((a, b) => this.delays[a.id] - this.delays[b.id]);
+        const currentWarned = warnedNode(nodes(state).find(n => n.id === scene.selected));
+        const pool = candidates(state, scene).filter(n => !warnedNode(n) && Number.isFinite(this.delays[n.id])).sort((a, b) => this.delays[a.id] - this.delays[b.id]);
         const detail = { lock: scene.anyCountry ? '不限国家' : scene.countryLock || '国家未知', candidates: pool.length };
         if (!pool.length) { this.noteAuto(scene, '无可用候选', detail); this.alert(scene, 'unavailable', scene.anyCountry ? '当前订阅没有可用候选（候选节点或允许国家筛选后为空）；保持原路线，可手动选择其他订阅或节点' : '当前订阅及锁定国家没有可用候选；保持原路线，可手动选择其他订阅或国家'); continue; }
         // 延迟从低到高找第一个网站测试通过的节点；更快但网站打不开的节点直接跳过。
@@ -153,7 +154,7 @@ class Scheduler {
         const currentBlocked = !!current && siteCache.get(current.id) === false;
         try {
           await this.switch(scene.id, best.id, { automatic: true });
-          this.noteAuto(scene, '已切换', { ...detail, current: currentText, to: best.name, reason: currentBlocked ? '当前节点网站测试未通过' : currentDelay === Infinity ? '当前节点超时' : decisive && waiting ? '明显更快（跳过驻留）' : '更快节点' });
+          this.noteAuto(scene, '已切换', { ...detail, current: currentText, to: best.name, reason: currentWarned ? '当前节点带警告标记，自动选线跳过' : currentBlocked ? '当前节点网站测试未通过' : currentDelay === Infinity ? '当前节点超时' : decisive && waiting ? '明显更快（跳过驻留）' : '更快节点' });
         } catch (error) {
           this.noteAuto(scene, '切换失败', { ...detail, error: String(error?.message || error) });
           throw error;
@@ -166,7 +167,7 @@ class Scheduler {
     const epoch = this.epoch;
     this.lastDelay = now;
     // Probe ten nodes at a time: a full subscription should finish in well under a minute.
-    const pending = [...new Set(state.scenes.filter(s => s.mode === 'auto' && !s.temporary).flatMap(s => candidates(state, s).map(n => n.id)))];
+    const pending = [...new Set(state.scenes.filter(s => s.mode === 'auto' && !s.temporary).flatMap(s => candidates(state, s).filter(n => !warnedNode(n)).map(n => n.id)))];
     this.noteAuto({ id: 'check', name: '延迟检查', mode: 'auto' }, `开始探测 ${pending.length} 个节点`);
     for (let index = 0; index < pending.length; index += 10) {
       if (this.cancelled || epoch !== this.epoch) return;
@@ -181,7 +182,7 @@ class Scheduler {
     const state = this.state(); const scene = state.scenes.find(s => s.id === sceneId); const node = nodes(state).find(n => n.id === nodeId);
     if (!scene || !node) throw Error('线路或节点已不存在');
     if (alertId) this.checkAlert(alertId, sceneId);
-    if (automatic && (scene.mode !== 'auto' || scene.temporary || !candidates(state, scene).some(n => n.id === nodeId))) throw Error('自动调度不能越过订阅及国家锁定范围');
+    if (automatic && (scene.mode !== 'auto' || scene.temporary || warnedNode(node) || !candidates(state, scene).some(n => n.id === nodeId))) throw Error('自动调度不能越过订阅及国家锁定范围');
     await this.guard();
     const before = structuredClone(scene);
     const previous = scene.selected ? nodeName(scene.selected) : 'REJECT';

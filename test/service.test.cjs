@@ -162,6 +162,19 @@ test('website test command returns the node result and exposes it in the view', 
     await assert.rejects(() => service.command('probeSite', { nodeId: 'missing' }), /节点不存在/);
   } finally { await service?.close(); await fs.rm(dir, { recursive: true, force: true }); }
 });
+test('choosing a subscription with automatic mode skips warning-marked nodes', async () => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'assistant-warn-'));
+  let service;
+  try {
+    service = await new Service(new Store(dir), { demo: true }).init(); clearInterval(service.timer);
+    const sub = service.state.subscriptions[1];
+    sub.nodes[0].name = `${sub.nodes[0].name} ⚠️`;
+    const result = await service.command('auto', { sceneId: 'daily', anyCountry: true, subscriptionId: sub.id, nodeId: sub.nodes[0].id });
+    const scene = result.state.scenes.find(s => s.id === 'daily');
+    assert.equal(scene.subscriptionId, sub.id);
+    assert.equal(scene.selected, sub.nodes[1].id);
+  } finally { await service?.close(); await fs.rm(dir, { recursive: true, force: true }); }
+});
 
 test('auto lowest latency clears the country scope and probe results reach the view', async () => {
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'assistant-probe-')); let service;

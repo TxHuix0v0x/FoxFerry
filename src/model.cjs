@@ -39,6 +39,7 @@ function parseNodes(text, subscriptionId) {
 }
 function nodes(state) { return state.subscriptions.flatMap(s => s.nodes || []); }
 function country(node) { return node?.detectedCountry || node?.nameCountry || null; }
+const warnedNode = node => /⚠/u.test(node?.name || '');
 function candidates(state, scene, scoped = true) {
   return nodes(state).filter(n => n.subscriptionId === scene.subscriptionId && (!scene.candidates?.length || scene.candidates.includes(n.id)) && (!scene.countries?.length || scene.countries.includes(country(n))) && (!scoped || scene.anyCountry === true || (!!scene.countryLock && country(n) === scene.countryLock)));
 }
@@ -136,4 +137,4 @@ function compile(state, base = {}) {
 function routingFingerprint(config) { return hash(JSON.stringify([config.rules, config['proxy-groups'], config.proxies, config['rule-providers']])); }
 function sceneForConnection(state, connection) { return state.scenes.find(s => connection.chains?.includes(group(s.id))) || null; }
 function matchRule(rule, processName, host, processPath = '') { return ((!rule.processes.length && !rule.processPaths?.length) || rule.processes.some(p => p.toLowerCase() === processName.toLowerCase()) || rule.processPaths?.some(p => p.toLowerCase() === processPath.toLowerCase())) && (!rule.domains.length || rule.domains.some(d => host.toLowerCase() === d.toLowerCase() || host.toLowerCase().endsWith(`.${d.toLowerCase()}`))); }
-module.exports = { initialState, yaml, stringify, parseNodes, nodes, country, candidates, safeText, validateState, upgradeState, pathPattern, expression, compile, group, marker, nodeName, hash, defaults, defaultSiteTestUrls, backgroundDefaults, routingFingerprint, sceneForConnection, matchRule };
+module.exports = { initialState, yaml, stringify, parseNodes, nodes, country, candidates, warnedNode, safeText, validateState, upgradeState, pathPattern, expression, compile, group, marker, nodeName, hash, defaults, defaultSiteTestUrls, backgroundDefaults, routingFingerprint, sceneForConnection, matchRule };

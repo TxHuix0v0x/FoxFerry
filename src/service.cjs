@@ -423,7 +423,7 @@ class Service {
     if (!value.subscriptionId) return false;
     const subscription = next.subscriptions.find(s => s.id === value.subscriptionId);
     if (!subscription) throw Error('订阅不存在');
-    const pool = subscription.nodes.filter(node => scene.anyCountry === true || M.country(node) === scene.countryLock);
+    const pool = subscription.nodes.filter(node => !M.warnedNode(node) && (scene.anyCountry === true || M.country(node) === scene.countryLock));
     if (!pool.length) throw Error(scene.anyCountry ? '该订阅没有可用节点' : `该订阅没有 ${scene.countryLock || '所选国家'} 的节点`);
     const node = pool.find(n => n.id === value.nodeId) || pool.find(n => n.id === scene.selected) || pool[0];
     const changed = scene.subscriptionId !== subscription.id || scene.selected !== node.id;

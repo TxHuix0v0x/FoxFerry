@@ -167,3 +167,16 @@ test('auto selection alerts and keeps the route when every candidate fails the w
   assert.ok(f.scheduler.alerts.some(a => a.kind === 'unavailable' && a.message.includes('网站测试')));
   assert.ok(f.events.some(e => e.reason === '候选节点网站测试均未通过'));
 });
+test('automatic selection skips nodes marked with a warning sign, including a warned current node', async () => {
+  const f = fixture(); const scene = f.state.scenes[0]; const [warned, clean] = f.state.subscriptions[0].nodes;
+  warned.name = `${warned.name} ⚠️`;
+  scene.selected = warned.id;
+  f.core.delay = async name => ({ delay: name === nodeName(warned.id) ? 1 : 100 });
+  await f.scheduler.checkDelays();
+  assert.equal(scene.selected, clean.id);
+  assert.ok(f.events.some(e => e.sceneId === scene.id && e.reason === '当前节点带警告标记，自动选线跳过'));
+  f.time(1000000);
+  await f.scheduler.checkDelays();
+  assert.equal(scene.selected, clean.id, 'a faster warned node is never selected');
+  assert.ok(!f.log.some(entry => entry.sceneId === scene.id && entry.to === warned.name));
+});
