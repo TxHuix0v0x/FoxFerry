@@ -33,3 +33,33 @@ test('notice lifetimes pause for hover/focus, expire, and ignore stale page resp
  page=true;const pending=n.check();const stale=resolve;n.leave();const fresh=n.check();stale({status:'update'});await pending;assert.equal(n.busy,true);resolve({status:'error',message:'offline'});await fresh;assert.equal(n.remaining,8000);
  n.leave();const update=n.check();resolve({status:'update'});await update;assert.equal(timers.size,0);assert.equal(n.result.status,'update');n.leave();assert.equal(n.result,null);
 });
+
+test('background update shows a floating notice across pages until dismissed or installed',async()=>{
+ const elements={
+  'update-banner':{hidden:true},'update-banner-text':{textContent:''},
+  'update-banner-install':{hidden:true,disabled:false},'update-banner-release':{hidden:true},'update-banner-later':{disabled:false}
+ };
+ const doc={getElementById:id=>elements[id]||null};
+ let installs=0,resolveInstall;
+ const n=new UpdateNotice({document:doc,isSettings:()=>false,request:async()=>({status:'update',latest:'0.3.11',downloadable:true,message:'有新版本：当前 0.3.10，最新 0.3.11'}),installRequest:()=>{installs++;return new Promise(r=>{resolveInstall=r;});},now:()=>0,setTimer:()=>1,clearTimer(){}});
+ n.background({status:'update',latest:'0.3.11',downloadable:true,message:'有新版本：当前 0.3.10，最新 0.3.11'});
+ assert.equal(elements['update-banner'].hidden,false);
+ assert.equal(elements['update-banner-install'].hidden,false);
+ assert.equal(elements['update-banner-release'].hidden,false);
+ assert.match(elements['update-banner-text'].textContent,/0\.3\.11/);
+ n.later();
+ assert.equal(elements['update-banner'].hidden,true);
+ n.background({status:'update',latest:'0.3.11',downloadable:true,message:'same'});
+ assert.equal(elements['update-banner'].hidden,true,'same version stays dismissed');
+ n.background({status:'update',latest:'0.3.12',downloadable:true,message:'有新版本：当前 0.3.10，最新 0.3.12'});
+ assert.equal(elements['update-banner'].hidden,false);
+ const started=n.startUpdate();assert.equal(installs,1);
+ n.progress({received:50,total:100});assert.match(elements['update-banner-text'].textContent,/50%/);
+ resolveInstall({started:true});await started;
+ assert.match(elements['update-banner-text'].textContent,/即将退出/);
+ const failing=new UpdateNotice({document:doc,isSettings:()=>false,request:async()=>({status:'update',latest:'0.3.12',downloadable:true,message:'new'}),installRequest:async()=>{throw Error('下载失败');},now:()=>0,setTimer:()=>1,clearTimer(){}});
+ failing.background({status:'update',latest:'0.3.12',downloadable:true,message:'new'});
+ await failing.startUpdate();
+ assert.equal(elements['update-banner'].hidden,false);
+ assert.match(elements['update-banner-text'].textContent,/更新失败：下载失败/);
+});

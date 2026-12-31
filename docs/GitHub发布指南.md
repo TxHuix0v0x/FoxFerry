@@ -21,7 +21,7 @@
 
 安装 EXE 约百 MiB，不进入普通 Git 历史；release/ 整体被忽略。到仓库 Releases → Draft a new release，选择 v0.3.10 标签及对应源码提交，填写变更说明，作为附件上传安装 EXE。确认不是草稿或预发布，再由用户决定发布稳定版。不要上传整个工作目录、开发缓存或私人数据。
 
-应用手动查询 /repos/{owner}/{repo}/releases/latest，不含 token，不上传订阅，不自动下载或安装；未发布稳定 Release 时会如实提示，不伪装为已是最新。
+应用在启动后及每 6 小时自动查询、也可在关于页手动查询 /repos/{owner}/{repo}/releases/latest，不含 token，不上传订阅，不自动下载或安装（发现新版本时弹出浮窗，由用户选择）；未发布稳定 Release 时会如实提示，不伪装为已是最新。
 
 官方说明：[Release 管理](https://docs.github.com/en/repositories/releasing-projects-on-github/managing-releases-in-a-repository)、[Release API](https://docs.github.com/en/rest/releases/releases)。
 
